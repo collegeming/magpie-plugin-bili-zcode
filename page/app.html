@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bili for ZCode</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="app">
+    <header class="head">
+      <div>
+        <h1>bili for ZCode</h1>
+        <p class="sub">magpie 托管 bili 的 8787 端口，并维持 ZCode 的 /bili/ 路由。</p>
+      </div>
+      <button class="ghost" id="refresh" type="button">刷新</button>
+    </header>
+
+    <section class="cards">
+      <article class="card">
+        <div class="row">
+          <h2>bili</h2>
+          <span id="biliBadge" class="badge">…</span>
+        </div>
+        <dl>
+          <dt>版本</dt><dd id="biliVersion">—</dd>
+          <dt>PID</dt><dd id="biliPid">—</dd>
+          <dt>端口</dt><dd id="biliPort">—</dd>
+          <dt>来源</dt><dd id="biliSource">—</dd>
+        </dl>
+      </article>
+
+      <article class="card">
+        <div class="row">
+          <h2>ZCode 路由</h2>
+          <span id="zcodeBadge" class="badge">…</span>
+        </div>
+        <dl>
+          <dt>legacy store</dt><dd id="legacyState">—</dd>
+          <dt>personal store</dt><dd id="personalState">—</dd>
+          <dt>上次检查</dt><dd id="lastTick">—</dd>
+          <dt>错误</dt><dd id="lastError">—</dd>
+        </dl>
+      </article>
+
+      <article class="card wide">
+        <div class="row">
+          <h2>接管的路由</h2>
+          <span id="providerCount" class="badge">…</span>
+        </div>
+        <ul id="providers" class="providers"></ul>
+      </article>
+    </section>
+
+    <section class="actions">
+      <button class="primary" id="repair" type="button">修复 ZCode 配置</button>
+      <button class="ghost" id="restart" type="button">重启 bili</button>
+      <button class="ghost" id="stop" type="button">停止 bili</button>
+      <button class="ghost" id="start" type="button">启动 bili</button>
+    </section>
+
+    <section class="card log-card">
+      <div class="row">
+        <h2>最近日志</h2>
+        <span class="hint">每 5 秒刷新</span>
+      </div>
+      <pre id="log">加载中…</pre>
+    </section>
+  </main>
+  <script src="app.js" defer></script>
+</body>
+</html>

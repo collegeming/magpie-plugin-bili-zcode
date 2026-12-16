@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>bili for ZCode</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background: #f4f4f6;
+      color: #18181b;
+      font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    .card {
+      width: min(440px, calc(100vw - 40px));
+      padding: 28px;
+      border: 1px solid #e4e4e7;
+      border-radius: 16px;
+      background: #fff;
+      box-shadow: 0 18px 50px rgb(24 24 27 / 8%);
+    }
+    h1 { margin: 0 0 8px; font-size: 18px; }
+    p { margin: 0 0 18px; color: #71717a; }
+    a { color: #4f46e5; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>bili for ZCode</h1>
+    <p id="status">正在打开 bili 控制页…</p>
+    <p id="fallback" hidden>
+      如果没有自动打开，请点击
+      <a id="serviceLink" href="http://127.0.0.1:3418/">打开本地服务</a>。
+    </p>
+  </main>
+  <script src="_magpie/bridge.js"></script>
+  <script src="boot.js"></script>
+</body>
+</html>

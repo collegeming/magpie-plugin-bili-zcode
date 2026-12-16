@@ -1,0 +1,37 @@
+{
+  "name": "magpie-plugin-bili-zcode",
+  "version": "0.2.0",
+  "description": "Keeps billion-context (bili) running and points ZCode's providers through it.",
+  "type": "module",
+  "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs",
+    "./server": "./index.mjs"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-page",
+    "bili",
+    "zcode"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/collegeming/magpie-plugin-bili-zcode.git"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "magpie": {
+    "page": {
+      "title": "bili for ZCode",
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 3418,
+        "option": "servicePort"
+      },
+      "keepAlive": true
+    }
+  }
+}
