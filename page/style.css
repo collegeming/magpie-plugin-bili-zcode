@@ -7,6 +7,7 @@
   --line: #e4e4e7;
   --accent: #4f46e5;
   --ok: #15803d;
+  --warn: #b45309;
   --bad: #b91c1c;
 }
 @media (prefers-color-scheme: dark) {
@@ -18,6 +19,7 @@
     --line: #3f3f46;
     --accent: #818cf8;
     --ok: #4ade80;
+    --warn: #fbbf24;
     --bad: #f87171;
   }
 }
@@ -30,7 +32,7 @@ body {
   font: 14px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 .app {
-  width: min(980px, calc(100vw - 40px));
+  width: min(1120px, calc(100vw - 40px));
   margin: 0 auto;
   padding: 28px 0 48px;
 }
@@ -128,7 +130,155 @@ button.primary {
 }
 button.ghost { background: transparent; }
 .log-card { margin-top: 8px; }
-.hint { color: var(--muted); font-size: 12px; }
+.hint { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
+.muted { color: var(--muted); }
+
+/* layout: sessions on the left, routes pinned to the top-right */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 16px;
+  align-items: start;
+}
+.main-col {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.side-col {
+  position: sticky;
+  top: 16px;
+  min-width: 0;
+}
+.status-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 18px;
+}
+.status-cell .row { margin-bottom: 8px; }
+dl.compact {
+  grid-template-columns: 96px 1fr;
+  gap: 4px 10px;
+  font-size: 13px;
+}
+.routes-card .providers code { font-size: 11px; }
+
+/* session panel */
+.sessions-head { margin-bottom: 8px; align-items: flex-start; }
+.notice {
+  margin: 6px 0 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--fg);
+  font-size: 12px;
+}
+.notice.ok {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+}
+.notice.bad {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 12%, transparent);
+}
+.sessions { display: grid; }
+.session {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 180px 180px;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.session:first-child { border-top: 0; padding-top: 4px; }
+.session.attention {
+  padding-left: 10px;
+  box-shadow: inset 3px 0 0 var(--warn);
+}
+.session-main { min-width: 0; }
+.session-title {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.session-meta code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--fg) 6%, transparent);
+  font: 11px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.session-meta .live::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 4px;
+  border-radius: 50%;
+  background: var(--ok);
+  vertical-align: 1px;
+}
+.session-context { font-variant-numeric: tabular-nums; min-width: 0; }
+.ctx-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+}
+.ctx-line strong { font-size: 15px; }
+.ctx-line .pct { margin-left: auto; color: var(--muted); font-size: 12px; }
+.ctx-source { margin-top: 2px; color: var(--muted); font-size: 11px; }
+.bar {
+  height: 6px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+}
+.bar.warn > span { background: var(--warn); }
+.session-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.session-ranges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.badge.warn {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+}
+button.small { padding: 4px 10px; font-size: 12px; border-radius: 7px; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+button:disabled:hover { border-color: var(--line); }
+
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
+  .side-col { position: static; }
+  .session { grid-template-columns: 1fr; gap: 8px; }
+  .session-side { flex-direction: row; align-items: center; justify-content: space-between; }
+  .session-ranges { justify-content: flex-start; }
+}
 pre {
   margin: 0;
   padding: 12px;

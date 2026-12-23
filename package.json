@@ -1,6 +1,6 @@
 {
   "name": "magpie-plugin-bili-zcode",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Keeps billion-context (bili) running and points ZCode's providers through it.",
   "type": "module",
   "main": "./index.mjs",

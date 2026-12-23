@@ -32,6 +32,16 @@ const HUNG_KILL_MS = 6 * 60 * 1000; // longer than bili's own 300s event-loop wa
 const PING_TIMEOUT_MS = 5000;
 const TICK_MS = 15000;
 
+// Session panel: sessions at or above this many context tokens are flagged
+// when bili still has foldable ranges (i.e. it did not fold on its own).
+const DEFAULT_WARN_TOKENS = 350000;
+const DEFAULT_MAX_SESSIONS = 10;
+const SESSIONS_TTL_MS = 8000;
+const COMPRESS_TIMEOUT_MS = 260000; // bili's external summary budget is 240s
+const DEFAULT_SUMMARY_MODEL = "auto/deepseek-v4.1-flash";
+const SUMMARY_CREDENTIAL_REF = "magpie";
+const SUMMARY_CREDENTIAL_VALUE = "magpie-local";
+
 // Known providers keep their labels. Any other loopback provider is picked up
 // by auto-discovery unless it is listed in excludeProviders.
 const DEFAULT_PROVIDERS = [
@@ -335,6 +345,367 @@ async function health(timeout = PING_TIMEOUT_MS) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+function biliOrigin() {
+  return `http://127.0.0.1:${runtime.biliPort}`;
+}
+
+async function biliJson(pathname, { method = "GET", body, timeout = 8000 } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(`${biliOrigin()}${pathname}`, {
+      method,
+      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: controller.signal,
+      cache: "no-store",
+    });
+    const text = await response.text();
+    let value = null;
+    try {
+      value = text ? JSON.parse(text) : null;
+    } catch {
+      value = null;
+    }
+    if (!response.ok) {
+      const error = new Error(value?.error || value?.message || `HTTP ${response.status}`);
+      error.status = response.status;
+      error.body = value;
+      throw error;
+    }
+    return value;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function readBody(req, limit = 1 << 20) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on("data", (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error("request body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      if (!text.trim()) return resolve({});
+      try {
+        resolve(JSON.parse(text));
+      } catch {
+        reject(new Error("invalid JSON body"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function warnTokens() {
+  const value = Number(runtime.options?.warnContextTokens ?? process.env.BILI_ZCODE_WARN_TOKENS);
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_WARN_TOKENS;
+}
+
+function maxSessions() {
+  const value = Number(runtime.options?.maxSessions ?? process.env.BILI_ZCODE_MAX_SESSIONS);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : DEFAULT_MAX_SESSIONS;
+}
+
+// bili's own ZCode sessions use clientHint "zcode"; older rows recorded the
+// full client string ("ZCode/4.2.1 ai-sdk/...").
+function isZcodeSession(session) {
+  const hint = String(session?.clientHint || "");
+  return hint === "zcode" || hint.startsWith("ZCode/");
+}
+
+function magpieGateway() {
+  const configured = runtime.options?.magpieGateway ?? process.env.BILI_ZCODE_MAGPIE_GATEWAY;
+  if (typeof configured === "string" && configured.trim()) return configured.trim().replace(/\/+$/, "");
+  try {
+    const gateway = readJson(path.join(HOME, ".config", "magpie", "gateway.json"));
+    if (typeof gateway?.addr === "string" && gateway.addr.trim()) {
+      return `http://${gateway.addr.trim()}`;
+    }
+  } catch {
+    // fall back to the default gateway address
+  }
+  return "http://127.0.0.1:3425";
+}
+
+const sessionsCache = {
+  at: 0,
+  data: null,
+  loading: null,
+};
+
+async function loadSessionsSnapshot() {
+  const limit = maxSessions();
+  const threshold = warnTokens();
+  const [sessionsResponse, config] = await Promise.all([
+    biliJson("/__bili/sessions", { timeout: 10000 }),
+    biliJson("/__bili/config", { timeout: 8000 }).catch(() => null),
+  ]);
+  const all = Array.isArray(sessionsResponse?.sessions) ? sessionsResponse.sessions : [];
+  const zcode = all
+    .filter(isZcodeSession)
+    .sort((a, b) => Date.parse(b.lastSeen || 0) - Date.parse(a.lastSeen || 0))
+    .slice(0, limit);
+
+  const rows = await Promise.all(
+    zcode.map(async (session) => {
+      let detail = null;
+      let statusError = "";
+      try {
+        detail = await biliJson(
+          `/__bili/plugin/status?conversationId=${encodeURIComponent(session.id)}`,
+          { timeout: 6000 },
+        );
+      } catch (error) {
+        statusError = String(error?.message ?? error);
+      }
+      const ranges = (Array.isArray(detail?.compressibleRanges) ? detail.compressibleRanges : [])
+        .filter((range) => range && range.startRef && range.endRef)
+        .map((range) => ({
+          startRef: String(range.startRef),
+          endRef: String(range.endRef),
+          count: Number(range.count) || 0,
+          tokens: Number(range.tokens) || 0,
+          chars: Number(range.chars) || 0,
+        }));
+      const contextTokens = Math.round(Number(detail?.contextTokens ?? session.contextTokens) || 0);
+      const contextLimit = Math.round(Number(detail?.contextLimit ?? session.contextWindow) || 0) || null;
+      const blocks = Number(
+        Array.isArray(detail?.blocks) ? detail.blocks.length : (session.blocks ?? 0),
+      ) || 0;
+      const compressibleTokens = Math.round(ranges.reduce((sum, range) => sum + range.tokens, 0));
+      return {
+        id: session.id,
+        title: session.title || detail?.label || session.id,
+        model: detail?.model || session.model || "",
+        live: Boolean(session.live),
+        lastSeen: session.lastSeen || null,
+        contextTokens,
+        contextLimit,
+        usagePct: contextLimit ? Math.round((contextTokens / contextLimit) * 1000) / 10 : null,
+        contextSource: detail?.contextTokensSource || session.contextTokensSource || "",
+        blocks,
+        compressibleCount: ranges.length,
+        compressibleTokens,
+        ranges,
+        overThreshold: contextTokens >= threshold,
+        canCompress: ranges.length > 0 && compressibleTokens > 0,
+        needsCompress: contextTokens >= threshold && ranges.length > 0 && compressibleTokens > 0,
+        statusError,
+      };
+    }),
+  );
+
+  const external = config?.compress?.externalSummary;
+  const credentials = config?.externalSummaryCredentialStatus ?? {};
+  const summary = {
+    enabled: external?.enabled === true && Array.isArray(external?.targets) && external.targets.length > 0,
+    targets: Array.isArray(external?.targets) ? external.targets : [],
+    credentialsOk: Object.values(credentials).every((value) => value === "configured"),
+  };
+  return {
+    at: new Date().toISOString(),
+    warnTokens: threshold,
+    summary,
+    sessions: rows,
+  };
+}
+
+async function sessionsSnapshot(force = false) {
+  if (!force && sessionsCache.data && Date.now() - sessionsCache.at < SESSIONS_TTL_MS) {
+    return sessionsCache.data;
+  }
+  if (sessionsCache.loading) return sessionsCache.loading;
+  sessionsCache.loading = loadSessionsSnapshot()
+    .then((data) => {
+      sessionsCache.at = Date.now();
+      sessionsCache.data = data;
+      return data;
+    })
+    .finally(() => {
+      sessionsCache.loading = null;
+    });
+  return sessionsCache.loading;
+}
+
+function invalidateSessions() {
+  sessionsCache.at = 0;
+}
+
+async function ensureExternalSummary() {
+  const config = await biliJson("/__bili/config", { timeout: 8000 });
+  const current = config?.compress?.externalSummary;
+  if (current?.enabled === true && Array.isArray(current.targets) && current.targets.length > 0) {
+    return { enabled: true, targets: current.targets, changed: false };
+  }
+  const pathCfg = config?.path;
+  if (!pathCfg) throw new Error("bili 未返回配置文件路径");
+  let next;
+  try {
+    next = JSON.parse(config?.raw || "{}");
+  } catch {
+    throw new Error("无法解析 bili 配置文件");
+  }
+  if (!next || typeof next !== "object" || Array.isArray(next)) throw new Error("bili 配置不是对象");
+
+  const gateway = magpieGateway();
+  const model = String(
+    runtime.options?.summaryModel ?? process.env.BILI_ZCODE_SUMMARY_MODEL ?? DEFAULT_SUMMARY_MODEL,
+  ).trim();
+  let contextWindow = 1048576;
+  let outputTokens = 32768;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    try {
+      const response = await fetch(`${gateway}/v1/models`, { signal: controller.signal, cache: "no-store" });
+      if (response.ok) {
+        const payload = await response.json();
+        const hit = (payload?.data ?? []).find((item) => item?.id === model);
+        if (hit) {
+          if (Number(hit.context_length) > 0) contextWindow = Number(hit.context_length);
+          if (Number(hit.max_output_tokens) > 0) {
+            outputTokens = Math.min(Number(hit.max_output_tokens), 131072);
+          }
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    // the model may still answer; use defaults
+  }
+
+  if (!next.providers || typeof next.providers !== "object" || Array.isArray(next.providers)) {
+    next.providers = {};
+  }
+  let recipe = next.providers[SUMMARY_CREDENTIAL_REF];
+  if (!recipe || typeof recipe !== "object" || Array.isArray(recipe)) {
+    recipe = {
+      baseUrl: `${gateway}/v1`,
+      api: "openai",
+      credentialRef: SUMMARY_CREDENTIAL_REF,
+      models: {},
+    };
+    next.providers[SUMMARY_CREDENTIAL_REF] = recipe;
+  }
+  if (!recipe.credentialRef && !recipe.apiKeyEnv) {
+    throw new Error("bili 配置里的 providers.magpie 缺少凭据引用");
+  }
+  if (!recipe.models || typeof recipe.models !== "object" || Array.isArray(recipe.models)) {
+    recipe.models = {};
+  }
+  if (!recipe.models[model]) {
+    recipe.models[model] = { contextWindow, outputTokens };
+  }
+
+  if (!next.compress || typeof next.compress !== "object" || Array.isArray(next.compress)) {
+    next.compress = {};
+  }
+  const previous = next.compress.externalSummary;
+  next.compress.externalSummary = {
+    ...(previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {}),
+    enabled: true,
+    targets: [`${SUMMARY_CREDENTIAL_REF}/${model}`],
+    budget:
+      previous?.budget && typeof previous.budget === "object"
+        ? previous.budget
+        : { totalTimeoutMs: 240000, targetTimeoutMs: 120000 },
+  };
+
+  try {
+    const backup = `${pathCfg}.bak-before-plugin-summary-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+    if (fs.existsSync(pathCfg)) fs.copyFileSync(pathCfg, backup);
+  } catch {
+    // a failed backup must not block enabling
+  }
+  await biliJson("/__bili/config", {
+    method: "PUT",
+    body: { file: JSON.stringify(next, null, 2) },
+    timeout: 15000,
+  });
+
+  if (recipe.credentialRef) {
+    const credFile = `${pathCfg}.summary-credentials.json`;
+    let creds = {};
+    try {
+      const parsed = JSON.parse(fs.readFileSync(credFile, "utf8"));
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) creds = parsed;
+    } catch {
+      creds = {};
+    }
+    if (!creds[recipe.credentialRef]) creds[recipe.credentialRef] = SUMMARY_CREDENTIAL_VALUE;
+    fs.mkdirSync(path.dirname(credFile), { recursive: true });
+    fs.writeFileSync(credFile, JSON.stringify(creds), "utf8");
+  }
+
+  await biliJson("/__bili/config/reload", { method: "POST", body: {}, timeout: 15000 }).catch(() => {});
+  const after = await biliJson("/__bili/config", { timeout: 8000 });
+  const enabled =
+    after?.compress?.externalSummary?.enabled === true &&
+    Array.isArray(after?.compress?.externalSummary?.targets) &&
+    after.compress.externalSummary.targets.length > 0;
+  log(`external summary ${enabled ? "enabled" : "still disabled"} via ${gateway} (${model})`);
+  return {
+    enabled,
+    targets: after?.compress?.externalSummary?.targets ?? [],
+    changed: true,
+  };
+}
+
+async function compressSession(sessionId) {
+  if (typeof sessionId !== "string" || !/^[A-Za-z0-9._-]{6,80}$/.test(sessionId)) {
+    const error = new Error("无效的会话 ID");
+    error.status = 400;
+    throw error;
+  }
+  if (!(await health())) {
+    const current = await ensureHealthyBili();
+    if (!current) {
+      const error = new Error("bili 未运行");
+      error.status = 503;
+      throw error;
+    }
+  }
+  const summary = await ensureExternalSummary();
+  if (!summary.enabled) {
+    const error = new Error("bili 未启用外部摘要模型，无法自动生成摘要");
+    error.status = 409;
+    throw error;
+  }
+  const detail = await biliJson(
+    `/__bili/plugin/status?conversationId=${encodeURIComponent(sessionId)}`,
+    { timeout: 15000 },
+  );
+  const ranges = (Array.isArray(detail?.compressibleRanges) ? detail.compressibleRanges : []).filter(
+    (range) => range && range.startRef && range.endRef,
+  );
+  if (!ranges.length) {
+    const error = new Error("这个会话目前没有可压缩段");
+    error.status = 409;
+    throw error;
+  }
+  const content = JSON.stringify(ranges.map((range) => ({ startId: range.startRef, endId: range.endRef })));
+  const result = await biliJson("/__bili/plugin/tool", {
+    method: "POST",
+    body: { conversationId: sessionId, tool: "compress", args: { content } },
+    timeout: COMPRESS_TIMEOUT_MS,
+  });
+  log(
+    `manual compress ${sessionId.slice(0, 8)}: ${result?.outcome ?? result?.ok ?? "?"} blocks=${result?.blocksCreated ?? "?"} ranges=${ranges.length}`,
+  );
+  invalidateSessions();
+  return { ...result, ranges: ranges.length, summaryTargets: summary.targets };
 }
 
 function portOpen(port, timeout = 500) {
@@ -751,6 +1122,30 @@ export function startServer({ port = 3418, options = {} } = {}) {
     }
     if (url.pathname === "/api/logs") {
       sendText(res, ring.join("\n"));
+      return;
+    }
+    if (url.pathname === "/api/sessions") {
+      try {
+        const snapshot = await sessionsSnapshot(url.searchParams.get("refresh") === "1");
+        sendJson(res, { ok: true, ...snapshot });
+      } catch (error) {
+        sendJson(res, {
+          ok: false,
+          error: String(error?.message ?? error),
+          sessions: [],
+          summary: { enabled: false, targets: [], credentialsOk: false },
+        });
+      }
+      return;
+    }
+    if (url.pathname === "/api/compress" && req.method === "POST") {
+      try {
+        const body = await readBody(req);
+        const result = await compressSession(body?.sessionId);
+        sendJson(res, { ok: true, ...result });
+      } catch (error) {
+        sendJson(res, { ok: false, error: String(error?.message ?? error) }, error?.status || 500);
+      }
       return;
     }
     if (url.pathname === "/api/repair" && req.method === "POST") {
